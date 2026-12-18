@@ -4,12 +4,21 @@ Cross-CLI Agent is a skill that lets your AI agent call Codex, Claude Code, or A
 
 ## What you can do
 
-- **Choose a subagent.** Use its defaults or specify the model, reasoning effort, or both.
-- **Resume a session.** Continue an existing subagent session with its previous context.
-- **Nest subagents.** Let a subagent call another subagent.
+Just ask your agent in plain language:
+
+- **Choose who does the work.** "Ask Claude Code to review this change. Then have Codex write a test for the most important issue it finds."
+- **Match effort to the task.** "Use Astra 6.3 high to track down why this test is flaky."
+- **Resume a session.** "Continue that Claude Code session and ask it to check error handling too."
+- **Let subagents delegate.** "Have Antigravity investigate this bug and call Codex as a subagent if it needs a second opinion."
 
 Cross-CLI Agent works on Linux, macOS, and Windows with your existing CLI sign-ins.
 
 ## Why full access?
 
-Approval prompts from a subagent’s CLI don’t appear in your chat. Cross-CLI Agent requests full access from that CLI so the subagent can continue without waiting for a reply. This lets the subagent edit files and run commands without separate confirmation.
+Cross-CLI Agent runs each subagent CLI with full access enabled for three reasons:
+
+- **Unreachable approval prompts.** Interactive prompts from a child CLI don't appear in your host chat, so waiting for confirmation would stall or fail the run.
+- **No nested sandboxes.** Starting a child CLI's sandbox inside an already sandboxed host environment often conflicts or breaks execution.
+- **Native-like permission boundary.** Like built-in subagents, the child CLI inherits the host's environment—if your host runs in a sandbox, the subagent stays inside that sandbox; if your host has full access, so does the subagent.
+
+Host-level sandboxes still constrain the subagent, but once you approve the runner command, individual file edits and shell commands inside it run without separate confirmation.
