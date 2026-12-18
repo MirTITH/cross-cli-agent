@@ -210,7 +210,14 @@ def main() -> int:
     return run(args, prompt, depth)
 
 
+def terminate(signum, frame):
+    # Unwind through run() so that its finally block stops the whole group.
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    if os.name == "posix":
+        signal.signal(signal.SIGTERM, terminate)
     try:
         sys.exit(main())
     except KeyboardInterrupt:

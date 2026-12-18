@@ -147,6 +147,8 @@ class RunnerTests(unittest.TestCase):
                     runner.send_signal(sig)
                 code = runner.wait(timeout=10)
                 self.assertEqual(code, 128 + sig if sig else 0, runner.stderr.read())
+                (self.root / "release").touch()
+                time.sleep(0.25)
                 self.assertFalse((self.root / "late").exists())
             finally:
                 if runner.poll() is None:
@@ -154,6 +156,9 @@ class RunnerTests(unittest.TestCase):
 
     def test_interrupt(self):
         self.check_cleanup(signal.SIGINT)
+
+    def test_terminate_nested_cli(self):
+        self.check_cleanup(signal.SIGTERM, prompt="nested-block")
 
     def test_normal_exit_stops_tool_holding_stdout(self):
         self.check_cleanup(prompt="leftover")

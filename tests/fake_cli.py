@@ -11,7 +11,8 @@ binary, *args = sys.argv[1:]
 script = os.environ["CROSS_CLI_AGENT_SCRIPT"]
 raw = sys.stdin.buffer.read()
 prompt = raw.decode("utf-8", errors="surrogateescape")
-Path("started").open("a").write(binary + "\n")
+with Path("started").open("a") as started:
+    print(binary, file=started)
 
 
 def option(name):
@@ -49,13 +50,19 @@ if prompt == "bytes":
     os.write(1, b"stdout \xff\n")
     os.write(2, b"stderr \xfe\n")
 
+if prompt == "nested-block":
+    subprocess.run([sys.executable, script, "claude"], input=b"block", check=True)
+
 if prompt in ("block", "leftover"):
     # This tool inherits stdout. Its late side effect must never happen.
     tool = """import time
 from pathlib import Path
 Path('ready').touch()
-time.sleep(15)
-Path('late').touch()
+for _ in range(300):
+    if Path('release').exists():
+        Path('late').touch()
+        break
+    time.sleep(0.05)
 """
     subprocess.Popen([sys.executable, "-c", tool])
     while not Path("ready").exists():
