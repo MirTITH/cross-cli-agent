@@ -5,6 +5,8 @@ description: Use to call Codex, Claude Code, or Antigravity as a subagent, resum
 
 # Cross-CLI Agent
 
+If your host harness natively supports the requested model, use its built-in subagent instead of this skill unless the user explicitly asks to call that agent via `cross-cli-agent`.
+
 Keep the current working directory when calling a subagent.
 
 The runner requests full access from the target CLI to avoid nested sandboxes and approval prompts that the user can't answer from the host chat. The child CLI inherits the host's sandbox (matching native subagent behavior), but runs edits and commands without per-action confirmation.
