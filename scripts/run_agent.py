@@ -130,6 +130,11 @@ def stop_group(process: subprocess.Popen) -> None:
                 time.sleep(0.05)
         except ProcessLookupError:
             break
+        except PermissionError:
+            # macOS may return EPERM while the last group members are exiting.
+            if process.poll() is None:
+                raise
+            break
     process.wait()
 
 
