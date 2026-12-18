@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Run a full-access CLI agent on a stdin prompt, or report the nesting budget."""
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from datetime import datetime
+from pathlib import Path
+from typing import BinaryIO
+
+TARGETS = {"codex": "codex", "claude": "claude", "antigravity": "agy"}
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    actions = parser.add_subparsers(dest="agent", required=True)
+    actions.add_parser("status", allow_abbrev=False, help="show the current nesting budget")
+    for name, binary in TARGETS.items():
+        target = actions.add_parser(name, allow_abbrev=False)
+        target.add_argument("--model", help="override the CLI's configured model")
+        target.add_argument("--effort", help="override the CLI's reasoning effort")
+        target.add_argument("--resume", metavar="SESSION_ID")
+        target.add_argument("--max-depth", metavar="N", help="set or tighten the nesting limit")
+        target.add_argument("--bin", default=binary, metavar="PATH")
+    args = parser.parse_args()
+
+    def number(name: str, value: str) -> int:
+        if not (value.isascii() and value.isdigit()):
+            parser.error(f"{name}: expected a non-negative integer in ASCII digits")
+        try:
+            return int(value)
+        except ValueError as error:
+            parser.error(f"{name}: {error}")
+
+    args.depth = number("EXTERNAL_AGENT_DEPTH", os.environ.get("EXTERNAL_AGENT_DEPTH") or "0")
+    args.ceiling = number("EXTERNAL_AGENT_MAX_DEPTH", os.environ.get("EXTERNAL_AGENT_MAX_DEPTH") or "2")
+    if args.agent != "status" and args.max_depth is not None:
+        requested = number("--max-depth", args.max_depth)
+        if args.depth and requested > args.ceiling:
+            parser.error("--max-depth cannot increase the inherited depth limit")
+        args.ceiling = requested
+    return args
+
+
+def command(args: argparse.Namespace) -> list[str]:
+    options = ["--model", args.model] if args.model else []
+    if args.agent == "codex":
+        cmd = [args.bin, "exec"]
+        if args.resume:
+            cmd += ["resume", args.resume]
+        cmd += ["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"]
+        if args.effort:
+            options += ["-c", f"model_reasoning_effort={json.dumps(args.effort)}"]
+        return cmd + options + ["-"]
+
+    if args.agent == "claude":
+        cmd = [args.bin, "-p", "--permission-mode", "bypassPermissions"]
+        cmd += ["--output-format", "stream-json", "--verbose"]
+        resume_flag = "--resume"
+    else:
+        cmd = [args.bin, "--dangerously-skip-permissions"]
+        cmd += ["--settings", json.dumps({"allowNonWorkspaceAccess": True})]
+        cmd += ["--output-format", "stream-json", "--input-format", "stream-json"]
+        resume_flag = "--conversation"
+    if args.effort:
+        options += ["--effort", args.effort]
+    if args.resume:
+        options += [resume_flag, args.resume]
+    return cmd + options
+
+
+def parse_event(agent: str, event: dict) -> tuple[str | None, str | None]:
+    result = event.get("result")
+    if agent == "claude":
+        return event.get("session_id"), result if event.get("type") == "result" else None
+    if agent == "antigravity":
+        if event.get("event") == "result" and isinstance(result, dict):
+            return result.get("conversation_id"), result.get("response")
+        return event.get("conversation_id"), None
+    item = event.get("item")
+    done = event.get("type") == "item.completed" and isinstance(item, dict)
+    message = done and item.get("type") == "agent_message" and item.get("phase") != "commentary"
+    answer = item.get("text") if message else None
+    return event.get("thread_id"), answer
+
+
+def read_events(agent: str, stream: BinaryIO, log: BinaryIO) -> tuple[str | None, str]:
+    session, answer = None, ""
+    for line in stream:
+        log.write(line)
+        try:
+            event = json.loads(line)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        if isinstance(event, dict):
+            event_id, text = parse_event(agent, event)
+            session = event_id or session
+            if isinstance(text, str):
+                answer = text
+    return session, answer.strip()
+
+
+def create_scratch(agent: str) -> Path:
+    override = os.environ.get("EXTERNAL_AGENT_SCRATCH_DIR")
+    root = Path(override).expanduser() if override else Path(tempfile.gettempdir()) / "external-agent"
+    root = root.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    return Path(tempfile.mkdtemp(prefix=f"{stamp}-{agent}-", dir=root))
+
+
+def stop_group(process: subprocess.Popen) -> None:
+    """Allow the whole group to stop, even if its leader has already exited."""
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                process.poll()
+                os.killpg(process.pid, 0)
+                time.sleep(0.05)
+        except ProcessLookupError:
+            break
+    process.wait()
+
+
+def run(args: argparse.Namespace, prompt: bytes, depth: int) -> int:
+    level = f"depth={depth}/{args.ceiling}"
+    env = dict(
+        os.environ,
+        EXTERNAL_AGENT_DEPTH=str(depth),
+        EXTERNAL_AGENT_MAX_DEPTH=str(args.ceiling),
+        EXTERNAL_AGENT_SCRIPT=str(Path(__file__).resolve()),
+    )
+    session, answer = args.resume, ""
+    with ExitStack() as stack:
+        try:
+            scratch = create_scratch(args.agent)
+            log_path = scratch / "events.jsonl"
+            stderr_path = scratch / "stderr.log"
+            log = stack.enter_context(log_path.open("ab", buffering=0))
+            stderr_log = stack.enter_context(stderr_path.open("ab", buffering=0))
+        except OSError as error:
+            print(f"error: cannot create scratch directory or log: {error}", file=sys.stderr)
+            return 1
+
+        print(f"[run_agent] agent={args.agent} {level} log={log_path}", file=sys.stderr, flush=True)
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+        try:
+            process = subprocess.Popen(
+                command(args), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr_log,
+                env=env, start_new_session=True,
+            )
+        except OSError as error:
+            print(f"error: cannot start {args.bin}: {error}", file=sys.stderr)
+            code = 127
+        else:
+            # Drain concurrently so a tool inheriting stdout cannot delay group cleanup.
+            events = None
+            try:
+                events = pool.submit(read_events, args.agent, process.stdout, log)
+                try:
+                    with process.stdin as pipe:
+                        pipe.write(prompt)
+                except BrokenPipeError:
+                    pass  # An early CLI exit is reported by wait().
+                code = process.wait()
+            except KeyboardInterrupt:
+                code = 130
+            finally:
+                stop_group(process)
+            with process.stdout:
+                if events is not None:
+                    event_id, answer = events.result()
+                    session = event_id or session
+
+    if answer:
+        print(answer, flush=True)
+    elif code == 0:
+        print("error: the agent returned no final answer, see the log", file=sys.stderr)
+        code = 1
+    print(f"[run_agent] {level} session={session} exit={code} log={log_path}", file=sys.stderr)
+    return code
+
+
+def main() -> int:
+    args = parse_args()
+    if args.agent == "status":
+        print(json.dumps({"depth": args.depth, "max_depth": args.ceiling,
+                          "remaining": max(0, args.ceiling - args.depth)}))
+        return 0
+    depth = args.depth + 1
+    if depth > args.ceiling:
+        print(f"error: nesting depth {depth} exceeds max depth {args.ceiling}", file=sys.stderr)
+        return 2
+    # Read bytes to preserve line endings, including a missing final newline.
+    prompt = sys.stdin.buffer.read()
+    content = prompt.decode("utf-8", errors="replace")
+    if not content.strip():
+        print("error: no prompt on stdin", file=sys.stderr)
+        return 2
+    if args.agent == "antigravity":
+        event = {"event": "user", "message": {"content": content}}
+        prompt = (json.dumps(event) + "\n").encode()
+    return run(args, prompt, depth)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
