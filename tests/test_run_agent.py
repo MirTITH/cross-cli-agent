@@ -22,9 +22,9 @@ from pathlib import Path
 
 binary = Path(sys.argv[0]).name
 kind = binary.removeprefix("custom-")
-depth = os.environ["EXTERNAL_AGENT_DEPTH"]
-limit = os.environ["EXTERNAL_AGENT_MAX_DEPTH"]
-script = os.environ["EXTERNAL_AGENT_SCRIPT"]
+depth = os.environ["CROSS_CLI_AGENT_DEPTH"]
+limit = os.environ["CROSS_CLI_AGENT_MAX_DEPTH"]
+script = os.environ["CROSS_CLI_AGENT_SCRIPT"]
 raw = sys.stdin.buffer.read().decode("utf-8", errors="surrogateescape")
 Path("hop-" + depth).write_text(json.dumps({
     "binary": binary, "args": sys.argv[1:], "raw": raw,
@@ -105,7 +105,7 @@ class RunnerTests(unittest.TestCase):
         self.scratch = base / "scratch space"
         self.env = {
             "PATH": str(self.root), "TMPDIR": str(self.root), "HOME": str(self.root),
-            "LC_ALL": "C", "PYTHONUTF8": "1", "EXTERNAL_AGENT_SCRATCH_DIR": str(self.scratch),
+            "LC_ALL": "C", "PYTHONUTF8": "1", "CROSS_CLI_AGENT_SCRATCH_DIR": str(self.scratch),
         }
         (self.root / "python3").symlink_to(sys.executable)
         for binary in TARGETS.values():
@@ -145,7 +145,7 @@ class RunnerTests(unittest.TestCase):
             ("2", "2", (2, 2, 0)), ("4", "3", (4, 3, 0)), ("00", "05", (0, 5, 5)),
         ]:
             with self.subTest(depth=depth, limit=limit):
-                env = {} if depth is None else dict(EXTERNAL_AGENT_DEPTH=depth, EXTERNAL_AGENT_MAX_DEPTH=limit)
+                env = {} if depth is None else dict(CROSS_CLI_AGENT_DEPTH=depth, CROSS_CLI_AGENT_MAX_DEPTH=limit)
                 result = self.invoke("status", prompt=None, **env)
                 self.assertEqual((result.returncode, result.stderr), (0, ""))
                 self.assertEqual(json.loads(result.stdout), dict(zip(
@@ -162,13 +162,13 @@ class RunnerTests(unittest.TestCase):
             with self.subTest(command=command):
                 args = (command, "--help") if command else ("--help",)
                 result = self.invoke(*args, prompt=None,
-                                     EXTERNAL_AGENT_DEPTH="abc", EXTERNAL_AGENT_MAX_DEPTH="-1")
+                                     CROSS_CLI_AGENT_DEPTH="abc", CROSS_CLI_AGENT_MAX_DEPTH="-1")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("--help", result.stdout)
                 self.assert_no_launch()
 
     def test_invalid_environment_even_with_root_override(self):
-        for name in ("EXTERNAL_AGENT_DEPTH", "EXTERNAL_AGENT_MAX_DEPTH"):
+        for name in ("CROSS_CLI_AGENT_DEPTH", "CROSS_CLI_AGENT_MAX_DEPTH"):
             for value in INVALID:
                 for args in [("status",), ("claude", "--max-depth", "3")]:
                     with self.subTest(name=name, value=value, args=args):
@@ -288,17 +288,17 @@ class RunnerTests(unittest.TestCase):
                 self.assertIn(r"  final answer\n ", json.dumps(events))
 
     def test_default_scratch_unset_or_empty(self):
-        del self.env["EXTERNAL_AGENT_SCRATCH_DIR"]
+        del self.env["CROSS_CLI_AGENT_SCRATCH_DIR"]
         first = self.check_success(self.invoke("codex"), "codex")
-        second = self.check_success(self.invoke("codex", EXTERNAL_AGENT_SCRATCH_DIR=""), "codex")
+        second = self.check_success(self.invoke("codex", CROSS_CLI_AGENT_SCRATCH_DIR=""), "codex")
         for log in (first, second):
-            self.assertEqual(log.parent.parent, self.root / "external-agent")
+            self.assertEqual(log.parent.parent, self.root / "cross-cli-agent")
         self.assertNotEqual(first.parent, second.parent)
 
     def test_scratch_error(self):
         regular_file = self.root / "file"
         regular_file.touch()
-        result = self.invoke("claude", EXTERNAL_AGENT_SCRATCH_DIR=str(regular_file))
+        result = self.invoke("claude", CROSS_CLI_AGENT_SCRATCH_DIR=str(regular_file))
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertIn("error:", result.stderr)
         self.assertIn(str(regular_file), result.stderr)
@@ -329,30 +329,30 @@ class RunnerTests(unittest.TestCase):
         self.check_chain(1, 2)
 
     def test_root_can_raise_ceiling(self):
-        self.check_chain(1, 3, "--max-depth", "3", EXTERNAL_AGENT_MAX_DEPTH="1")
+        self.check_chain(1, 3, "--max-depth", "3", CROSS_CLI_AGENT_MAX_DEPTH="1")
 
     def test_root_can_lower_ceiling(self):
         self.check_chain(1, 1, "--max-depth", "1")
 
     def test_nested_cannot_raise_ceiling(self):
         err = self.rejected("codex", "--max-depth", "3",
-                            EXTERNAL_AGENT_DEPTH="1", EXTERNAL_AGENT_MAX_DEPTH="2")
+                            CROSS_CLI_AGENT_DEPTH="1", CROSS_CLI_AGENT_MAX_DEPTH="2")
         self.assertIn("cannot increase the inherited depth limit", err)
 
     def test_nested_can_tighten_ceiling(self):
         self.check_chain(2, 2, "--max-depth", "2",
-                         EXTERNAL_AGENT_DEPTH="1", EXTERNAL_AGENT_MAX_DEPTH="4")
+                         CROSS_CLI_AGENT_DEPTH="1", CROSS_CLI_AGENT_MAX_DEPTH="4")
 
     def test_nested_can_keep_ceiling(self):
         self.check_chain(2, 2, "--max-depth", "2",
-                         EXTERNAL_AGENT_DEPTH="1", EXTERNAL_AGENT_MAX_DEPTH="2")
+                         CROSS_CLI_AGENT_DEPTH="1", CROSS_CLI_AGENT_MAX_DEPTH="2")
 
     def test_depth_guard_precedes_stdin_and_scratch(self):
         err = self.rejected("claude", "--max-depth", "1",
-                            EXTERNAL_AGENT_DEPTH="1", EXTERNAL_AGENT_MAX_DEPTH="3")
+                            CROSS_CLI_AGENT_DEPTH="1", CROSS_CLI_AGENT_MAX_DEPTH="3")
         self.assertEqual(err, "error: nesting depth 2 exceeds max depth 1\n")
         self.rejected("codex", "--max-depth", "0")
-        self.rejected("antigravity", EXTERNAL_AGENT_DEPTH="2")
+        self.rejected("antigravity", CROSS_CLI_AGENT_DEPTH="2")
 
     def test_unexecutable_binary(self):
         cli = self.root / "claude"

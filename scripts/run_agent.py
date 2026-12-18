@@ -39,8 +39,8 @@ def parse_args() -> argparse.Namespace:
         except ValueError as error:
             parser.error(f"{name}: {error}")
 
-    args.depth = number("EXTERNAL_AGENT_DEPTH", os.environ.get("EXTERNAL_AGENT_DEPTH") or "0")
-    args.ceiling = number("EXTERNAL_AGENT_MAX_DEPTH", os.environ.get("EXTERNAL_AGENT_MAX_DEPTH") or "2")
+    args.depth = number("CROSS_CLI_AGENT_DEPTH", os.environ.get("CROSS_CLI_AGENT_DEPTH") or "0")
+    args.ceiling = number("CROSS_CLI_AGENT_MAX_DEPTH", os.environ.get("CROSS_CLI_AGENT_MAX_DEPTH") or "2")
     if args.agent != "status" and args.max_depth is not None:
         requested = number("--max-depth", args.max_depth)
         if args.depth and requested > args.ceiling:
@@ -108,8 +108,8 @@ def read_events(agent: str, stream: BinaryIO, log: BinaryIO) -> tuple[str | None
 
 
 def create_scratch(agent: str) -> Path:
-    override = os.environ.get("EXTERNAL_AGENT_SCRATCH_DIR")
-    root = Path(override).expanduser() if override else Path(tempfile.gettempdir()) / "external-agent"
+    override = os.environ.get("CROSS_CLI_AGENT_SCRATCH_DIR")
+    root = Path(override).expanduser() if override else Path(tempfile.gettempdir()) / "cross-cli-agent"
     root = root.resolve()
     root.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -135,9 +135,9 @@ def run(args: argparse.Namespace, prompt: bytes, depth: int) -> int:
     level = f"depth={depth}/{args.ceiling}"
     env = dict(
         os.environ,
-        EXTERNAL_AGENT_DEPTH=str(depth),
-        EXTERNAL_AGENT_MAX_DEPTH=str(args.ceiling),
-        EXTERNAL_AGENT_SCRIPT=str(Path(__file__).resolve()),
+        CROSS_CLI_AGENT_DEPTH=str(depth),
+        CROSS_CLI_AGENT_MAX_DEPTH=str(args.ceiling),
+        CROSS_CLI_AGENT_SCRIPT=str(Path(__file__).resolve()),
     )
     session, answer = args.resume, ""
     with ExitStack() as stack:
