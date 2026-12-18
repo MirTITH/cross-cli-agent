@@ -7,7 +7,7 @@ description: Use to call Codex, Claude Code, or Antigravity as a subagent, resum
 
 Keep the current working directory when calling a subagent.
 
-The runner requests full access from the target CLI.
+The runner requests full access from the target CLI to avoid nested sandboxes and approval prompts that the user can't answer from the host chat.
 
 ## Call a subagent
 

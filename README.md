@@ -6,8 +6,10 @@ Cross-CLI Agent is a skill that lets your AI agent call Codex, Claude Code, or A
 
 - **Choose a subagent.** Use its defaults or specify the model, reasoning effort, or both.
 - **Resume a session.** Continue an existing subagent session with its previous context.
-- **Nest subagents.** Let a subagent call another subagent. Check the current nesting depth and set the maximum.
+- **Nest subagents.** Let a subagent call another subagent.
 
-Works on Linux, macOS, and Windows with your existing CLI sign-ins.
+Cross-CLI Agent works on Linux, macOS, and Windows with your existing CLI sign-ins.
 
-Subagents can edit files and run commands without asking for confirmation.
+## Why full access?
+
+Approval prompts from a subagent’s CLI don’t appear in your chat. Cross-CLI Agent requests full access from that CLI so the subagent can continue without waiting for a reply. This lets the subagent edit files and run commands without separate confirmation.
