@@ -1,37 +1,36 @@
 ---
 name: cross-cli-agent
-description: 通过本机 CLI 跨框架调用 Claude Code、Codex 或 Antigravity，支持可控嵌套深度、会话续聊与模型/推理强度覆盖。
+description: Call Codex, Claude Code, or Antigravity from another agent. Use for cross-CLI delegation, independent reviews, follow-up turns, or checking the remaining nesting depth.
 ---
 
 # Cross-CLI Agent
 
-在目标工作目录中运行本技能目录下的 `scripts/run_agent.py`，将一轮提示词交给另一框架的 CLI 智能体执行。
+Run [scripts/run_agent.py](scripts/run_agent.py) from the task's working directory. Use its absolute path. Send one self-contained prompt on stdin. Include the task, relevant context, and allowed changes. New sessions cannot see the host conversation.
 
-> **权限设计**：子 CLI 默认跳过自身交互审批，是因为权限与沙盒已由当前宿主框架统一管控，子进程直接继承宿主权限边界即可，避免嵌套沙盒或因无人值守审批卡死；调用前无需额外探测环境。
+The runner requests full access from the target CLI to avoid nested sandboxes and unattended approval prompts. It relies on the host to enforce the execution boundary.
 
-## 调用方式
-
-通过标准输入（stdin）传入原始提示词，从标准输出（stdout）获取最终答复，从标准错误（stderr）获取嵌套深度、会话 ID、退出码与事件日志路径。外部新会话看不到当前对话上下文。
+## Commands
 
 ```text
-python3 scripts/run_agent.py status
-python3 scripts/run_agent.py {codex|claude|antigravity} [--model <MODEL>] [--effort <EFFORT>] [--resume <SESSION_ID>] [--max-depth <N>] [--bin <PATH>]
+run_agent.py status
+run_agent.py {codex|claude|antigravity} [--model MODEL] [--effort EFFORT] [--resume SESSION_ID] [--max-depth N] [--bin PATH]
 ```
 
-```bash
-# 示例
-python3 scripts/run_agent.py status
-python3 scripts/run_agent.py codex --effort high
-python3 scripts/run_agent.py claude --model <MODEL>
-python3 scripts/run_agent.py antigravity --resume <SESSION_ID>
+Pass stdin directly if supported. For example, in a POSIX shell with `S` set to the script path:
+
+```sh
+python3 "$S" status
+python3 "$S" codex --effort high <<'PROMPT'
+Review the current diff. Report regressions with file and line references. Do not edit files.
+PROMPT
+printf '%s' 'Which regression would you fix first?' | python3 "$S" codex --resume "$SESSION_ID"
 ```
 
-- **目标**：`codex`（`codex exec`）、`claude`（`claude -p`）、`antigravity`（`agy`）；`--bin` 覆盖可执行文件路径。
-- **参数**：省略 `--model` / `--effort` 时沿用目标 CLI 自身默认配置；`--resume` 需传入同一框架返回的会话 ID。
-- **日志**：事件流默认写入系统临时目录的 `cross-cli-agent/` 下，可用 `CROSS_CLI_AGENT_SCRATCH_DIR` 覆盖。建议后台异步启动并等待结束通知，排障时查看 `events.jsonl` 末尾即可。
+- The targets use `codex exec`, `claude -p`, and `agy`. Use `--bin` for a different executable path. Omit model and effort to use CLI defaults. Resume with the same target.
+- Read the final answer from stdout. Stderr reports depth, session ID, exit code, and the path to `events.jsonl`. CLI diagnostics are in the adjacent `stderr.log`. Check actual changes when the task requires file edits.
 
-## 嵌套深度
+## Nesting
 
-- `status` 返回 JSON `{"depth": 0, "max_depth": 2, "remaining": 2}`（不启动模型）。默认最大深度为 `2`，根层可用 `--max-depth N` 设定上限（`0` 表示禁止调用）。
-- 脚本通过环境变量 `CROSS_CLI_AGENT_DEPTH` 与 `CROSS_CLI_AGENT_MAX_DEPTH` 传递层数和上限；子层可用 `--max-depth` 收紧上限，尝试放大上限或超出深度会报错退出（码 `2`）。
-- 脚本同时向子进程注入 `CROSS_CLI_AGENT_SCRIPT`（指向本脚本绝对路径），子 AI 可直接运行 `python3 "$CROSS_CLI_AGENT_SCRIPT"` 查询状态或继续调用。
+`status` prints JSON without launching a model. The root defaults to `{"depth": 0, "max_depth": 2, "remaining": 2}`. Each call adds one level. Set an absolute limit with `--max-depth N`. Use 1 for direct calls only or 0 to disable calls. A child may lower the inherited limit. Exceeding or raising it exits with code 2.
+
+The runner passes `CROSS_CLI_AGENT_DEPTH`, `CROSS_CLI_AGENT_MAX_DEPTH`, and `CROSS_CLI_AGENT_SCRIPT` through the environment. If another hop is needed, tell the child to use the same runner, for example `python3 "$CROSS_CLI_AGENT_SCRIPT" status` or `py -3 "$env:CROSS_CLI_AGENT_SCRIPT" status` in PowerShell.
