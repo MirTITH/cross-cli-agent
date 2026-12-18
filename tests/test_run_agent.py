@@ -52,7 +52,10 @@ class RunnerTests(unittest.TestCase):
             result = subprocess.run(command, input=prompt.encode(), **options)
         result.stdout = result.stdout.decode()
         result.stderr = result.stderr.decode()
-        self.assertEqual(result.returncode, code, result.stderr)
+        if result.returncode != code:
+            logs = [p.read_text(encoding="utf-8", errors="replace")[-1200:]
+                    for p in self.scratch.glob("*/stderr.log")]
+            self.fail(f"Expected exit {code}, got {result.returncode}\n" + result.stderr + "\n".join(logs))
         return result
 
     def test_status(self):

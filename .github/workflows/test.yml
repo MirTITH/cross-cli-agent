@@ -28,4 +28,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      - run: python -B -m unittest discover -s tests -v
+      - name: Run offline tests
+        shell: python
+        run: |
+          import unittest
+          suite = unittest.defaultTestLoader.discover("tests")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          for test, detail in (result.errors + result.failures)[:3]:
+              print(f"::error title={test}::" + detail.replace("%", "%25").replace("\n", "%0A"))
+          raise SystemExit(not result.wasSuccessful())
