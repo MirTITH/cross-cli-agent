@@ -24,11 +24,18 @@ class RunnerTests(unittest.TestCase):
         self.scratch = self.root / "日志 space"
         self.env = dict(PATH=str(self.root), HOME=str(self.root), TMPDIR=str(self.root),
                         PYTHONUTF8="1", CROSS_CLI_AGENT_SCRATCH_DIR=str(self.scratch))
+        if os.name == "nt":
+            for key in ("SYSTEMROOT", "COMSPEC", "PATHEXT"):
+                self.env[key] = os.environ[key]
         for binary in TARGETS.values():
             self.make_cli(binary, binary)
 
     def make_cli(self, name, binary):
         path = self.root / name
+        if os.name == "nt":
+            path = path.with_suffix(".cmd")
+            path.write_text(f'@"{sys.executable}" "{FAKE}" {binary} %*\n', encoding="utf-8")
+            return path
         path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" {binary} "$@"\n')
         path.chmod(0o700)
         return path
@@ -146,7 +153,10 @@ class RunnerTests(unittest.TestCase):
                 if sig:
                     runner.send_signal(sig)
                 code = runner.wait(timeout=10)
-                self.assertEqual(code, 128 + sig if sig else 0, runner.stderr.read())
+                if sig and os.name == "nt":
+                    self.assertNotEqual(code, 0)
+                else:
+                    self.assertEqual(code, 128 + sig if sig else 0, runner.stderr.read())
                 (self.root / "release").touch()
                 time.sleep(0.25)
                 self.assertFalse((self.root / "late").exists())
@@ -154,6 +164,7 @@ class RunnerTests(unittest.TestCase):
                 if runner.poll() is None:
                     runner.kill()
 
+    @unittest.skipIf(os.name == "nt", "POSIX signal")
     def test_interrupt(self):
         self.check_cleanup(signal.SIGINT)
 

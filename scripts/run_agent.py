@@ -17,6 +17,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
 
+if os.name == "nt":
+    import windows_job
+
 TARGETS = {"codex": "codex", "claude": "claude", "antigravity": "agy"}
 
 
@@ -130,6 +133,14 @@ def stop_group(process: subprocess.Popen) -> None:
     process.wait()
 
 
+def start_group(stack, cmd, **options):
+    if os.name == "nt":
+        return windows_job.start_group(stack, cmd, **options)
+    process = subprocess.Popen(cmd, start_new_session=True, **options)
+    stack.callback(stop_group, process)
+    return process
+
+
 def run(args: argparse.Namespace, prompt: bytes, depth: int) -> int:
     level = f"depth={depth}/{args.ceiling}"
     env = dict(
@@ -152,33 +163,30 @@ def run(args: argparse.Namespace, prompt: bytes, depth: int) -> int:
 
         print(f"[run_agent] agent={args.agent} {level} log={log_path}", file=sys.stderr, flush=True)
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
-        try:
-            process = subprocess.Popen(
-                command(args), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr_log,
-                env=env, start_new_session=True,
-            )
-        except OSError as error:
-            print(f"error: cannot start {args.bin}: {error}", file=sys.stderr)
-            code = 127
-        else:
-            # Drain concurrently so a tool inheriting stdout cannot delay group cleanup.
-            events = None
+        # Close the group before waiting for EOF: tools may inherit stdout.
+        with ExitStack() as group:
             try:
+                process = start_group(group, command(args), stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, stderr=stderr_log, env=env)
+            except OSError as error:
+                print(f"error: cannot start {args.bin}: {error}", file=sys.stderr)
+                code = 127
+                events = None
+            else:
                 events = pool.submit(read_events, args.agent, process.stdout, log)
                 try:
                     with process.stdin as pipe:
                         pipe.write(prompt)
                 except BrokenPipeError:
                     pass  # An early CLI exit is reported by wait().
-                code = process.wait()
-            except KeyboardInterrupt:
-                code = 130
-            finally:
-                stop_group(process)
+                try:
+                    code = windows_job.wait(process) if os.name == "nt" else process.wait()
+                except KeyboardInterrupt:
+                    code = 130
+        if events is not None:
             with process.stdout:
-                if events is not None:
-                    event_id, answer = events.result()
-                    session = event_id or session
+                event_id, answer = events.result()
+                session = event_id or session
 
     if answer:
         print(answer, flush=True)
@@ -212,13 +220,17 @@ def main() -> int:
 
 
 def terminate(signum, frame):
-    # Unwind through run() so that its finally block stops the whole group.
+    # Unwind through run() so the process group is cleaned up.
     raise SystemExit(128 + signum)
 
 
 if __name__ == "__main__":
     if os.name == "posix":
+        signal.signal(signal.SIGINT, signal.default_int_handler)
         signal.signal(signal.SIGTERM, terminate)
+    else:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
     try:
         sys.exit(main())
     except KeyboardInterrupt:
