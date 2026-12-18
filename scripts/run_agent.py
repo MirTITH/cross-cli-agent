@@ -116,7 +116,8 @@ def create_scratch(agent: str) -> Path:
 
 def stop_group(process: subprocess.Popen) -> None:
     """Allow the whole group to stop, even if its leader has already exited."""
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+    # SIGINT makes some CLI parents kill a nested runner before it can clean up.
+    for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(process.pid, sig)
             deadline = time.monotonic() + 2.0
