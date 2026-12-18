@@ -53,9 +53,11 @@ def start_group(stack, cmd, **options):
 def wait(process):
     # Windows may defer Ctrl+C for the entire duration of an infinite wait.
     try:
-        while process.poll() is None:
-            time.sleep(0.1)
-        return process.returncode
+        while True:
+            try:
+                return process.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                continue
     except KeyboardInterrupt:
         try:
             process.send_signal(signal.CTRL_BREAK_EVENT)
@@ -69,13 +71,14 @@ def launch(job, cmd):
     if not kernel.AssignProcessToJobObject(job, HANDLE(-1)):  # current process
         raise ct.WinError(ct.get_last_error())
     kernel.CloseHandle(job)
+    streams = dict(stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr)
     if Path(cmd[0]).suffix.lower() in (".cmd", ".bat"):
         # Batch launchers go through cmd.exe. Never interpolate prompt text.
         if any(c in arg for arg in cmd[1:] for c in "&|<>^%!\r\n"):
             raise ValueError("shell metacharacters in batch arguments require a native --bin")
         line = subprocess.list2cmdline(cmd)
-        return subprocess.call(f'"{os.environ["COMSPEC"]}" /d /s /c "{line}"')
-    return subprocess.call(cmd)
+        return subprocess.call(f'"{os.environ["COMSPEC"]}" /d /s /c "{line}"', **streams)
+    return subprocess.call(cmd, **streams)
 
 
 if __name__ == "__main__":
