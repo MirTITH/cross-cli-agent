@@ -126,7 +126,13 @@ def stop_group(process: subprocess.Popen) -> None:
             deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline:
                 process.poll()
-                os.killpg(process.pid, 0)
+                try:
+                    os.killpg(process.pid, 0)
+                except PermissionError:
+                    # The group may be exiting before its leader can be reaped.
+                    if process.poll() is not None:
+                        process.wait()
+                        return
                 time.sleep(0.05)
         except ProcessLookupError:
             break

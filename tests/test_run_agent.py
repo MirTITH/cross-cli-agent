@@ -1,5 +1,6 @@
 """Exercise the runner through its public CLI without calling any model."""
 
+import importlib.util
 import json
 import os
 import signal
@@ -9,11 +10,61 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 RUNNER = Path(__file__).resolve().parents[1] / "scripts/run_agent.py"
 FAKE = Path(__file__).resolve().with_name("fake_cli.py")
 TARGETS = {"codex": "codex", "claude": "claude", "antigravity": "agy"}
 PROMPT = '  中文 "quoted" & $(test)\r\nlast line  '
+
+if os.name == "posix":
+    spec = importlib.util.spec_from_file_location("run_agent", RUNNER)
+    run_agent = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run_agent)
+
+
+@unittest.skipUnless(os.name == "posix", "POSIX process groups")
+class StopGroupTests(unittest.TestCase):
+    def test_probe_permission_error_before_leader_exits(self):
+        process = mock.Mock(pid=123)
+        process.poll.side_effect = [None, None, 0]
+        with mock.patch.object(run_agent.os, "killpg",
+                               side_effect=[None, PermissionError, ProcessLookupError]) as killpg, \
+             mock.patch.object(run_agent.time, "sleep"):
+            run_agent.stop_group(process)
+        self.assertEqual(killpg.call_args_list, [
+            mock.call(123, signal.SIGTERM), mock.call(123, 0), mock.call(123, 0)])
+        process.wait.assert_called_once_with()
+
+    def test_probe_permission_error_after_leader_exits(self):
+        process = mock.Mock(pid=123)
+        process.poll.side_effect = [None, 0]
+        with mock.patch.object(run_agent.os, "killpg",
+                               side_effect=[None, PermissionError]) as killpg:
+            run_agent.stop_group(process)
+        self.assertEqual(killpg.call_args_list, [
+            mock.call(123, signal.SIGTERM), mock.call(123, 0)])
+        process.wait.assert_called_once_with()
+
+    def test_probe_permission_error_escalates_if_leader_remains(self):
+        process = mock.Mock(pid=123)
+        process.poll.return_value = None
+        with mock.patch.object(run_agent.os, "killpg",
+                               side_effect=[None, PermissionError, None, ProcessLookupError]) as killpg, \
+             mock.patch.object(run_agent.time, "monotonic", side_effect=[0, 0, 3, 3, 3]), \
+             mock.patch.object(run_agent.time, "sleep"):
+            run_agent.stop_group(process)
+        self.assertEqual(killpg.call_args_list, [
+            mock.call(123, signal.SIGTERM), mock.call(123, 0),
+            mock.call(123, signal.SIGKILL), mock.call(123, 0)])
+        process.wait.assert_called_once_with()
+
+    def test_signal_permission_error_with_live_leader_is_raised(self):
+        process = mock.Mock(pid=123)
+        process.poll.return_value = None
+        with mock.patch.object(run_agent.os, "killpg", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                run_agent.stop_group(process)
 
 
 class RunnerTests(unittest.TestCase):
